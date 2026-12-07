@@ -1,0 +1,56 @@
+name: Verify public profile WebP CDN
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "profile-backgrounds/**"
+      - ".github/workflows/verify-profile-webps.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out CDN manifest
+        uses: actions/checkout@v4
+      - name: Verify all 44 jsDelivr URLs
+        env:
+          CDN_COMMIT: ${{ github.sha }}
+        run: |
+          python - <<'PY'
+          import concurrent.futures
+          import json
+          import urllib.request
+          from pathlib import Path
+
+          manifest = json.loads(Path("profile-backgrounds/manifest.json").read_text())
+          base = f"https://cdn.jsdelivr.net/gh/Sjwiwiskbebe/media-library-cdn@{__import__('os').environ['CDN_COMMIT']}/profile-backgrounds"
+          def check(entry):
+              url = f"{base}/{entry['file']}"
+              request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "Sylvia-CDN-Validator/1.0"})
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  content_type = response.headers.get("Content-Type", "").lower()
+                  if response.status != 200 or "image/webp" not in content_type:
+                      raise RuntimeError(f"{entry['file']}: HTTP {response.status}, Content-Type={content_type!r}")
+                  length = response.headers.get("Content-Length")
+                  if length and int(length) != int(entry["bytes"]):
+                      raise RuntimeError(f"{entry['file']}: expected {entry['bytes']} bytes, got {length}")
+              return entry["file"]
+
+          failures = []
+          with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+              futures = {pool.submit(check, entry): entry for entry in manifest}
+              for future in concurrent.futures.as_completed(futures):
+                  try:
+                      print("OK", future.result())
+                  except Exception as exc:
+                      failures.append(str(exc))
+                      print("FAIL", exc)
+          if failures:
+              raise SystemExit(f"{len(failures)} CDN checks failed")
+          print(f"Verified {len(manifest)} animated WebP URLs")
+          PY
