@@ -34,8 +34,9 @@ jobs:
           hosts = ("cdn.jsdelivr.net", "fastly.jsdelivr.net", "gcore.jsdelivr.net")
           def check(entry):
               last_error = None
+              primary = entry.get("cdn_url") or f"https://cdn.jsdelivr.net/gh/Sjwiwiskbebe/media-library-cdn@{commit}/profile-backgrounds/{entry['file']}"
               for host in hosts:
-                  url = f"https://{host}/gh/Sjwiwiskbebe/media-library-cdn@{commit}/profile-backgrounds/{entry['file']}"
+                  url = primary if host == "cdn.jsdelivr.net" else f"https://{host}/gh/Sjwiwiskbebe/media-library-cdn@{commit}/profile-backgrounds/{entry['file']}"
                   for attempt in range(3):
                       try:
                           request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "Sylvia-CDN-Validator/1.0"})
