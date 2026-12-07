@@ -22,35 +22,50 @@ jobs:
           CDN_COMMIT: ${{ github.sha }}
         run: |
           python - <<'PY'
-          import concurrent.futures
+          concurrent.futures
           import json
+          import os
+          import time
           import urllib.request
           from pathlib import Path
 
           manifest = json.loads(Path("profile-backgrounds/manifest.json").read_text())
-          base = f"https://cdn.jsdelivr.net/gh/Sjwiwiskbebe/media-library-cdn@{__import__('os').environ['CDN_COMMIT']}/profile-backgrounds"
+          commit = os.environ["CDN_COMMIT"]
+          hosts = ("cdn.jsdelivr.net", "fastly.jsdelivr.net", "gcore.jsdelivr.net")
           def check(entry):
-              url = f"{base}/{entry['file']}"
-              request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "Sylvia-CDN-Validator/1.0"})
-              with urllib.request.urlopen(request, timeout=30) as response:
-                  content_type = response.headers.get("Content-Type", "").lower()
-                  if response.status != 200 or "image/webp" not in content_type:
-                      raise RuntimeError(f"{entry['file']}: HTTP {response.status}, Content-Type={content_type!r}")
-                  length = response.headers.get("Content-Length")
-                  if length and int(length) != int(entry["bytes"]):
-                      raise RuntimeError(f"{entry['file']}: expected {entry['bytes']} bytes, got {length}")
-              return entry["file"]
+              last_error = None
+              for host in hosts:
+                  url = f"https://{host}/gh/Sjwiwiskbebe/media-library-cdn@{commit}/profile-backgrounds/{entry['file']}"
+                  for attempt in range(3):
+                      try:
+                          request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "Sylvia-CDN-Validator/1.0"})
+                          with urllib.request.urlopen(request, timeout=30) as response:
+                              content_type = response.headers.get("Content-Type", "").lower()
+                              if response.status != 200 or "image/webp" not in content_type:
+                                  raise RuntimeError(f"HTTP {response.status}, Content-Type={content_type!r}")
+                              length = response.headers.get("Content-Length")
+                              if length and int(length) != int(entry["bytes"]):
+                                  raise RuntimeError(f"expected {entry['bytes']} bytes, got {length}")
+                          return host, entry["file"]
+                      except Exception as exc:
+                          last_error = exc
+                          if "403" in str(exc) or "429" in str(exc):
+                              time.sleep(2 * (attempt + 1))
+                          else:
+                              break
+              raise RuntimeError(f"{entry['file']}: all jsDelivr mirrors failed: {last_error}")
 
           failures = []
-          with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
               futures = {pool.submit(check, entry): entry for entry in manifest}
               for future in concurrent.futures.as_completed(futures):
                   try:
-                      print("OK", future.result())
+                      host, name = future.result()
+                      print("OK", name, host)
                   except Exception as exc:
                       failures.append(str(exc))
                       print("FAIL", exc)
           if failures:
-              raise SystemExit(f"{len(failures)} CDN checks failed")
+              raise SystemExit(f"{len(failures)} CDN checks failed: " + "; ".join(failures))
           print(f"Verified {len(manifest)} animated WebP URLs")
           PY
