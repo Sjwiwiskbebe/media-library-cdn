@@ -22,7 +22,7 @@ jobs:
           CDN_COMMIT: ${{ github.sha }}
         run: |
           python - <<'PY'
-          concurrent.futures
+          import concurrent.futures
           import json
           import os
           import time
