@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       google_drive_url:
-        description: "Public Google Drive share link to pokemon-gifs-webp-q90 ZIP"
+        description: "Public Google Drive share link to the ZIP file or folder containing the ZIP/WebP files"
         required: true
         type: string
 
@@ -29,14 +29,19 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Download archive from Google Drive
+      - name: Download from Google Drive
         env:
           DRIVE_URL: ${{ inputs.google_drive_url }}
         run: |
           python -m pip install --disable-pip-version-check gdown==5.2.0
-          python -m gdown --fuzzy "$DRIVE_URL" -O /tmp/profile-webps.zip
+          mkdir -p /tmp/profile-source
+          if [[ "$DRIVE_URL" == *"/folders/"* ]]; then
+            python -m gdown --folder "$DRIVE_URL" -O /tmp/profile-source --remaining-ok
+          else
+            python -m gdown --fuzzy "$DRIVE_URL" -O /tmp/profile-source.zip
+          fi
 
-      - name: Validate and extract WebP files
+      - name: Validate and stage WebP files
         run: |
           python - <<'PY'
           import hashlib
@@ -44,40 +49,61 @@ jobs:
           import pathlib
           import zipfile
 
-          archive = pathlib.Path("/tmp/profile-webps.zip")
+          source = pathlib.Path("/tmp/profile-source")
           destination = pathlib.Path("profile-backgrounds")
           destination.mkdir(exist_ok=True)
 
-          with zipfile.ZipFile(archive) as zf:
-              members = [m for m in zf.infolist() if not m.is_dir() and m.filename.lower().endswith(".webp")]
-              if len(members) != 44:
-                  raise SystemExit(f"Expected exactly 44 WebP files, found {len(members)}")
+          archives = [pathlib.Path("/tmp/profile-source.zip")]
+          archives += list(source.rglob("*.zip")) if source.exists() else []
+          archives = [p for p in archives if p.is_file()]
+          webp_sources = []
 
+          if len(archives) > 1:
+              raise SystemExit(f"Expected at most one ZIP archive, found {len(archives)}")
+
+          if archives:
+              with zipfile.ZipFile(archives[0]) as zf:
+                  members = [m for m in zf.infolist() if not m.is_dir() and m.filename.lower().endswith(".webp")]
+                  if len(members) != 44:
+                      raise SystemExit(f"Expected exactly 44 WebP files in ZIP, found {len(members)}")
+                  names = set()
+                  for member in members:
+                      name = pathlib.PurePosixPath(member.filename).name
+                      if name in names:
+                          raise SystemExit(f"Duplicate WebP basename: {name}")
+                      names.add(name)
+                      data = zf.read(member)
+                      webp_sources.append((name, data))
+          else:
+              files = [p for p in source.rglob("*") if p.is_file() and p.suffix.lower() == ".webp"]
+              if len(files) != 44:
+                  raise SystemExit(f"Expected exactly 44 WebP files in Drive folder, found {len(files)}")
               names = set()
-              manifest = []
-              for member in members:
-                  name = pathlib.PurePosixPath(member.filename).name
+              for path in files:
+                  name = path.name
                   if name in names:
                       raise SystemExit(f"Duplicate WebP basename: {name}")
                   names.add(name)
-                  if member.file_size <= 0 or member.file_size > 20 * 1024 * 1024:
-                      raise SystemExit(f"Invalid file size for {name}: {member.file_size}")
-                  data = zf.read(member)
-                  if not data.startswith(b"RIFF") or data[8:12] != b"WEBP":
-                      raise SystemExit(f"Invalid WebP payload: {name}")
-                  target = destination / name
-                  target.write_bytes(data)
-                  manifest.append({
-                      "file": name,
-                      "bytes": len(data),
-                      "sha256": hashlib.sha256(data).hexdigest()
-                  })
+                  webp_sources.append((name, path.read_bytes()))
+
+          manifest = []
+          for name, data in webp_sources:
+              if not data or len(data) > 20 * 1024 * 1024:
+                  raise SystemExit(f"Invalid file size for {name}: {len(data)}")
+              if not data.startswith(b"RIFF") or data[8:12] != b"WEBP":
+                  raise SystemExit(f"Invalid WebP payload: {name}")
+              (destination / name).write_bytes(data)
+              manifest.append({
+                  "file": name,
+                  "bytes": len(data),
+                  "sha256": hashlib.sha256(data).hexdigest()
+              })
 
           manifest.sort(key=lambda item: item["file"])
-          pathlib.Path("profile-backgrounds/manifest.json").write_text(
+          (destination / "manifest.json").write_text(
               json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
           )
-          print(f"Validated and extracted {len(manifest)} WebP files.")
+          print(f"Validated and staged {len(manifest)} WebP files.")
           PY
 
       - name: Commit media to main
